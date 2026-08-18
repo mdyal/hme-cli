@@ -1,6 +1,8 @@
 import json
+import re
 from dataclasses import dataclass, field
 
+import typer.rich_utils
 from keyring.errors import KeyringError
 from typer.testing import CliRunner
 
@@ -124,13 +126,17 @@ def test_list_pretty_uses_a_bordered_table() -> None:
     assert "violet@example.icloud.com" in result.stdout
 
 
-def test_list_rejects_pretty_json_combination() -> None:
+def test_list_rejects_pretty_json_combination_with_styled_terminal(monkeypatch) -> None:
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", True)
+    monkeypatch.setattr(typer.rich_utils, "COLOR_SYSTEM", "standard")
     result = CliRunner().invoke(
         app, ["list", "--pretty", "--json"], obj=Dependencies(service=FakeService())
     )
 
     assert result.exit_code == 2
-    assert "Choose only one of --json or --pretty." in result.output
+    assert "Choose only one of --json or --pretty." in re.sub(
+        r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.output
+    )
 
 
 def test_list_truncates_long_labels_and_notes() -> None:
