@@ -49,6 +49,7 @@ hme create --label "Example service" --copy
 
 # Inspect aliases.
 hme list
+hme list --pretty
 hme list --active --json
 
 # Remove only this tool's saved session.

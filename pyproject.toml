@@ -18,6 +18,7 @@ dependencies = [
   "httpx>=0.28,<1",
   "keyring>=25,<26",
   "playwright>=1.55,<2",
+  "rich>=13,<16",
   "typer>=0.16,<1",
 ]
 

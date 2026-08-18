@@ -14,6 +14,9 @@ from typing import TypeVar, cast
 import keyring
 import typer
 from keyring.errors import KeyringError
+from rich import box
+from rich.console import Console
+from rich.table import Table
 
 from hme.icloud import (
     HideMyEmailAlias,
@@ -150,6 +153,18 @@ def _alias_table(aliases: list[HideMyEmailAlias]) -> str:
     return "\n".join(lines)
 
 
+def _pretty_alias_table(aliases: list[HideMyEmailAlias]) -> Table:
+    table = Table(box=box.ROUNDED, header_style="bold")
+    table.add_column("EMAIL", no_wrap=True)
+    table.add_column("STATUS", justify="center")
+    table.add_column("LABEL", overflow="ellipsis")
+    table.add_column("NOTE", overflow="ellipsis")
+    for alias in aliases:
+        status = "[green]active[/]" if alias.active else "[dim yellow]inactive[/]"
+        table.add_row(alias.email, status, _table_cell(alias.label), _table_cell(alias.note))
+    return table
+
+
 def _run(action: Callable[[], Result]) -> Result:
     try:
         return action()
@@ -203,14 +218,20 @@ def list_aliases(
     active: bool = typer.Option(False, "--active", help="Show active aliases only."),
     inactive: bool = typer.Option(False, "--inactive", help="Show inactive aliases only."),
     json_output: bool = typer.Option(False, "--json", help="Print aliases as JSON."),
+    pretty: bool = typer.Option(False, "--pretty", help="Show aliases in a bordered table."),
 ) -> None:
     """List aliases saved in iCloud."""
     if active and inactive:
         raise typer.BadParameter("Choose only one of --active or --inactive.")
+    if json_output and pretty:
+        raise typer.BadParameter("Choose only one of --json or --pretty.")
     selected_active: bool | None = True if active else False if inactive else None
     aliases = _run(lambda: _dependencies(ctx).service.list_aliases(selected_active))
     if json_output:
         typer.echo(json.dumps([_alias_payload(alias) for alias in aliases], sort_keys=True))
+        return
+    if pretty:
+        Console().print(_pretty_alias_table(aliases))
         return
 
     typer.echo(_alias_table(aliases))

@@ -338,6 +338,7 @@ dependencies = [
     { name = "httpx" },
     { name = "keyring" },
     { name = "playwright" },
+    { name = "rich" },
     { name = "typer" },
 ]
 
@@ -354,6 +355,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "keyring", specifier = ">=25,<26" },
     { name = "playwright", specifier = ">=1.55,<2" },
+    { name = "rich", specifier = ">=13,<16" },
     { name = "typer", specifier = ">=0.16,<1" },
 ]
 

@@ -115,6 +115,24 @@ def test_list_uses_aligned_borderless_columns() -> None:
     assert header.index("NOTE") == row.index("signup")
 
 
+def test_list_pretty_uses_a_bordered_table() -> None:
+    result = CliRunner().invoke(app, ["list", "--pretty"], obj=Dependencies(service=FakeService()))
+
+    assert result.exit_code == 0
+    assert "╭" in result.stdout
+    assert "EMAIL" in result.stdout
+    assert "violet@example.icloud.com" in result.stdout
+
+
+def test_list_rejects_pretty_json_combination() -> None:
+    result = CliRunner().invoke(
+        app, ["list", "--pretty", "--json"], obj=Dependencies(service=FakeService())
+    )
+
+    assert result.exit_code == 2
+    assert "Choose only one of --json or --pretty." in result.output
+
+
 def test_list_truncates_long_labels_and_notes() -> None:
     label = "A label that is definitely too long"
     note = "A note that is definitely too long to fit in a compact table"
