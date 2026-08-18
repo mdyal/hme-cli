@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hme-cli"
+version = "0.1.0"
+description = "A macOS CLI for iCloud Hide My Email aliases"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "hme-cli contributors" }]
+classifiers = [
+  "Environment :: MacOS X",
+  "Operating System :: MacOS :: MacOS X",
+]
+dependencies = [
+  "httpx>=0.28,<1",
+  "keyring>=25,<26",
+  "playwright>=1.55,<2",
+  "typer>=0.16,<1",
+]
+
+[project.scripts]
+hme = "hme.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hme"]
+
+[dependency-groups]
+dev = [
+  "build>=1.2",
+  "mypy>=1.15",
+  "pytest>=8.3",
+  "ruff>=0.11",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src"]
