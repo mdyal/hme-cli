@@ -7,7 +7,8 @@ from typing import Literal, cast
 
 import httpx
 
-from hme.session import JSONValue, Region
+from hme.session import JSONValue, Region, SessionState
+from hme.transport import session_for_http_client
 
 GLOBAL_SETUP_URL = "https://setup.icloud.com/setup/ws/1"
 CHINA_SETUP_URL = "https://setup.icloud.com.cn/setup/ws/1"
@@ -63,6 +64,9 @@ class ICloudClient:
         """Release the underlying HTTP client's connections."""
         self._http_client.close()
 
+    def export_session(self) -> SessionState:
+        return session_for_http_client(self._http_client, self._region)
+
     @property
     def setup_url(self) -> str:
         return CHINA_SETUP_URL if self._region == "china" else GLOBAL_SETUP_URL
@@ -74,7 +78,9 @@ class ICloudClient:
             raise ICloudAuthenticationError("Saved session was rejected. Run 'hme login'.")
         premium_mail_settings = webservices.get("premiummailsettings")
         if not isinstance(premium_mail_settings, dict):
-            raise ICloudProtocolError("iCloud did not return the Hide My Email service.")
+            raise ICloudProtocolError(
+                "Hide My Email service is unavailable. Check account access or iCloud changes."
+            )
         url = premium_mail_settings.get("url")
         if not isinstance(url, str) or not url.startswith("https://"):
             raise ICloudProtocolError("iCloud returned an invalid Hide My Email service URL.")
@@ -135,7 +141,15 @@ class ICloudClient:
         except httpx.RequestError as error:
             raise ICloudNetworkError("Could not contact iCloud.") from error
 
-        if response.status_code in (401, 403):
+        # The setup validation endpoint also returns 421 before browser sign-in
+        # completes. Keep this specific to validation; other endpoints may use
+        # 421 for a different failure, especially during an uncertain create.
+        validation_pending = (
+            response.status_code == 421
+            and method == "POST"
+            and url == f"{self.setup_url}/validate"
+        )
+        if response.status_code in (401, 403) or validation_pending:
             raise ICloudAuthenticationError("Saved session was rejected. Run 'hme login'.")
         try:
             response.raise_for_status()

@@ -7,10 +7,11 @@ on:
 
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-latest, macos-15-intel]
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
@@ -22,3 +23,12 @@ jobs:
       - run: uv run mypy src
       - run: uv run pytest -q
       - run: uv build
+      - name: Check installed wheel helper
+        run: |
+          uv venv .venv/wheel-check
+          uv pip install --python .venv/wheel-check/bin/python dist/*.whl
+          .venv/wheel-check/bin/python -c "from hme.login import native_login_ready; assert native_login_ready()"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hme-cli-${{ matrix.os }}-python-${{ matrix.python-version }}
+          path: dist/*

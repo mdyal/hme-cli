@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TypeVar, cast
 
 import keyring
@@ -27,7 +24,13 @@ from hme.icloud import (
     IndeterminateCreateError,
 )
 from hme.keychain import KeychainUnavailableError, KeyringSessionStore, SessionNotFoundError
-from hme.login import BrowserLoginError, PlaywrightLogin
+from hme.login import (
+    BrowserLoginCancelled,
+    BrowserLoginError,
+    BrowserLoginTimeout,
+    NativeLogin,
+    native_login_ready,
+)
 from hme.service import HideMyEmailService
 from hme.session import Region, SessionState
 from hme.transport import http_client_for_session
@@ -42,9 +45,8 @@ class Dependencies:
 
     service: HideMyEmailService
     copy_to_clipboard: Callable[[str], None] | None = None
-    browser_ready: Callable[[], bool] | None = None
+    login_ready: Callable[[], bool] | None = None
     session_available: Callable[[], bool] | None = None
-    install_browser: Callable[[], None] | None = None
 
 
 @app.callback()
@@ -60,13 +62,13 @@ def default_dependencies() -> Dependencies:
     return Dependencies(
         service=HideMyEmailService(
             store=KeyringSessionStore(keyring, require_macos=True),
-            login=PlaywrightLogin(),
+            login=NativeLogin(),
             client_factory=_client_for_session,
+            session_warning=lambda message: typer.echo(f"Warning: {message}", err=True),
         ),
         copy_to_clipboard=_copy_to_clipboard,
-        browser_ready=_browser_ready,
+        login_ready=native_login_ready,
         session_available=_session_available,
-        install_browser=_install_browser,
     )
 
 
@@ -80,28 +82,12 @@ def _copy_to_clipboard(value: str) -> None:
     subprocess.run(["pbcopy"], input=value, text=True, check=True)
 
 
-def _browser_ready(browser_root: Path | None = None) -> bool:
-    """Check Playwright's macOS cache without starting its driver process."""
-    root = browser_root or Path(
-        os.environ.get("PLAYWRIGHT_BROWSERS_PATH", Path.home() / "Library/Caches/ms-playwright")
-    )
-    return any(root.glob("chromium-*/**/Chromium.app/Contents/MacOS/Chromium"))
-
-
 def _session_available() -> bool:
     try:
         KeyringSessionStore(keyring, require_macos=True).load()
     except (SessionNotFoundError, ValueError):
         return False
     return True
-
-
-def _install_browser() -> None:
-    completed = subprocess.run(
-        [sys.executable, "-m", "playwright", "install", "chromium"], check=False
-    )
-    if completed.returncode != 0:
-        raise RuntimeError("Playwright could not install Chromium.")
 
 
 def _check_status(check: Callable[[], bool]) -> str:
@@ -125,8 +111,7 @@ def _alias_payload(alias: HideMyEmailAlias) -> dict[str, str | bool | int]:
 
 def _table_cell(value: str) -> str:
     return "".join(
-        " " if ord(character) < 32 or ord(character) == 127 else character
-        for character in value
+        " " if ord(character) < 32 or ord(character) == 127 else character for character in value
     )
 
 
@@ -170,6 +155,8 @@ def _run(action: Callable[[], Result]) -> Result:
         return action()
     except (KeychainUnavailableError, KeyringError):
         _fail("macOS Keychain is unavailable. Run 'hme doctor'.", exit_code=2)
+    except (BrowserLoginTimeout, BrowserLoginCancelled) as error:
+        _fail(str(error), exit_code=2)
     except BrowserLoginError:
         _fail("Browser login could not start. Run 'hme doctor' and try again.", exit_code=2)
     except ValueError:
@@ -219,6 +206,7 @@ def list_aliases(
     inactive: bool = typer.Option(False, "--inactive", help="Show inactive aliases only."),
     json_output: bool = typer.Option(False, "--json", help="Print aliases as JSON."),
     pretty: bool = typer.Option(False, "--pretty", help="Show aliases in a bordered table."),
+    search: str | None = typer.Option(None, "--search", help="Search email, label, or note."),
 ) -> None:
     """List aliases saved in iCloud."""
     if active and inactive:
@@ -227,6 +215,13 @@ def list_aliases(
         raise typer.BadParameter("Choose only one of --json or --pretty.")
     selected_active: bool | None = True if active else False if inactive else None
     aliases = _run(lambda: _dependencies(ctx).service.list_aliases(selected_active))
+    if search is not None:
+        query = search.casefold()
+        aliases = [
+            alias
+            for alias in aliases
+            if any(query in field.casefold() for field in (alias.email, alias.label, alias.note))
+        ]
     if json_output:
         typer.echo(json.dumps([_alias_payload(alias) for alias in aliases], sort_keys=True))
         return
@@ -242,9 +237,14 @@ def login(
     ctx: typer.Context,
     region: str = typer.Option("global", "--region", help="iCloud region: global or china."),
 ) -> None:
-    """Open a dedicated browser for Apple sign-in and two-factor authentication."""
+    """Open a native WebKit window for Apple sign-in and two-factor authentication."""
     if region not in ("global", "china"):
         raise typer.BadParameter("Region must be 'global' or 'china'.", param_hint="--region")
+    typer.echo(
+        "Complete Apple sign-in in the native window. Login finishes automatically. "
+        "Close the window or press Ctrl+C to cancel (five-minute timeout).",
+        err=True,
+    )
     _run(lambda: _dependencies(ctx).service.login(cast(Region, region)))
     typer.echo("Login complete.")
 
@@ -257,26 +257,16 @@ def logout(ctx: typer.Context) -> None:
 
 
 @app.command("doctor")
-def doctor(ctx: typer.Context) -> None:
-    """Check the local browser and Keychain prerequisites."""
-    dependencies = _dependencies(ctx)
-    browser_status = _check_status(dependencies.browser_ready or _browser_ready)
-    session_status = _check_status(dependencies.session_available or _session_available)
-    typer.echo(f"Browser: {browser_status}")
-    typer.echo(f"Keychain session: {'available' if session_status == 'ready' else session_status}")
-
-
-@app.command("install-browser")
-def install_browser(
+def doctor(
     ctx: typer.Context,
-    yes: bool = typer.Option(False, "--yes", help="Install without an interactive confirmation."),
+    online: bool = typer.Option(False, "--online", help="Check read-only iCloud access."),
 ) -> None:
-    """Download the dedicated Playwright Chromium browser."""
-    if not yes and not typer.confirm("Download the dedicated Chromium browser?"):
-        raise typer.Abort()
-    installer = _dependencies(ctx).install_browser or _install_browser
-    try:
-        installer()
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        _fail("Browser download failed. Run 'hme doctor' and try again.", exit_code=2)
-    typer.echo("Browser installed.")
+    """Check the native login helper and Keychain prerequisites."""
+    dependencies = _dependencies(ctx)
+    login_status = _check_status(dependencies.login_ready or native_login_ready)
+    session_status = _check_status(dependencies.session_available or _session_available)
+    typer.echo(f"Native login: {login_status}")
+    typer.echo(f"Keychain session: {'available' if session_status == 'ready' else session_status}")
+    if online:
+        _run(dependencies.service.check_session)
+        typer.echo("iCloud Hide My Email: ready")

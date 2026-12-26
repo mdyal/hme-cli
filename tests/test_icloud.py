@@ -3,7 +3,38 @@ import json
 import httpx
 import pytest
 
-from hme.icloud import ICloudAuthenticationError, ICloudClient, IndeterminateCreateError
+from hme.icloud import (
+    ICloudAuthenticationError,
+    ICloudClient,
+    ICloudError,
+    IndeterminateCreateError,
+)
+
+
+@pytest.mark.parametrize("region", ["global", "china"])
+def test_validate_421_requires_authentication(region) -> None:
+    client = ICloudClient(
+        httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(421))), region
+    )
+    with pytest.raises(ICloudAuthenticationError, match="hme login"):
+        client.validate_session()
+    client.close()
+
+
+def test_alias_list_421_is_not_reclassified_as_an_authentication_failure() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/validate"):
+            return httpx.Response(
+                200,
+                json={"webservices": {"premiummailsettings": {"url": "https://hme.icloud.com"}}},
+            )
+        return httpx.Response(421)
+
+    client = ICloudClient(httpx.Client(transport=httpx.MockTransport(respond)), "global")
+    with pytest.raises(ICloudError, match="HTTP 421") as error:
+        client.list_aliases()
+    assert not isinstance(error.value, ICloudAuthenticationError)
+    client.close()
 
 
 def test_list_discovers_service_and_returns_aliases() -> None:

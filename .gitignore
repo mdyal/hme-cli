@@ -8,3 +8,5 @@ playwright-profile/
 *.log
 dist/
 build/
+src/hme/native/hme-login
+src/hme/native/.hme-login-*

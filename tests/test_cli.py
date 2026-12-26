@@ -7,7 +7,12 @@ from keyring.errors import KeyringError
 from typer.testing import CliRunner
 
 from hme.cli import Dependencies, _table_cell, app
-from hme.icloud import HideMyEmailAlias, ICloudAuthenticationError
+from hme.icloud import (
+    HideMyEmailAlias,
+    ICloudAuthenticationError,
+    ICloudNetworkError,
+    ICloudProtocolError,
+)
 from hme.keychain import KeychainUnavailableError
 from hme.login import BrowserLoginError
 
@@ -18,6 +23,9 @@ class FakeService:
     list_filters: list[bool | None] = field(default_factory=list)
     login_regions: list[str] = field(default_factory=list)
     logged_out: bool = False
+
+    def check_session(self) -> None:
+        pass
 
     def login(self, region: str) -> None:
         self.login_regions.append(region)
@@ -187,12 +195,12 @@ def test_doctor_reports_missing_browser_and_session() -> None:
         app,
         ["doctor"],
         obj=Dependencies(
-            service=FakeService(), browser_ready=lambda: False, session_available=lambda: False
+            service=FakeService(), login_ready=lambda: False, session_available=lambda: False
         ),
     )
 
     assert result.exit_code == 0
-    assert result.stdout == "Browser: missing\nKeychain session: missing\n"
+    assert result.stdout == "Native login: missing\nKeychain session: missing\n"
 
 
 def test_doctor_redacts_unavailable_local_services() -> None:
@@ -203,40 +211,19 @@ def test_doctor_redacts_unavailable_local_services() -> None:
         app,
         ["doctor"],
         obj=Dependencies(
-            service=FakeService(), browser_ready=lambda: False, session_available=keychain_error
+            service=FakeService(), login_ready=lambda: False, session_available=keychain_error
         ),
     )
 
     assert result.exit_code == 0
-    assert result.stdout == "Browser: missing\nKeychain session: unavailable\n"
+    assert result.stdout == "Native login: missing\nKeychain session: unavailable\n"
     assert "private platform error" not in result.output
 
 
-def test_install_browser_requires_no_prompt_with_yes_flag() -> None:
-    installed: list[bool] = []
-    result = CliRunner().invoke(
-        app,
-        ["install-browser", "--yes"],
-        obj=Dependencies(service=FakeService(), install_browser=lambda: installed.append(True)),
-    )
-
+def test_cli_no_longer_offers_a_browser_download() -> None:
+    result = CliRunner().invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert result.stdout == "Browser installed.\n"
-    assert installed == [True]
-
-
-def test_install_browser_redacts_a_download_failure() -> None:
-    def failed_install() -> None:
-        raise RuntimeError("private download failure")
-
-    result = CliRunner().invoke(
-        app,
-        ["install-browser", "--yes"],
-        obj=Dependencies(service=FakeService(), install_browser=failed_install),
-    )
-
-    assert result.exit_code == 2
-    assert result.stderr == "Error: Browser download failed. Run 'hme doctor' and try again.\n"
+    assert "install-browser" not in result.stdout
 
 
 def test_create_reports_reauthentication_without_a_traceback() -> None:
@@ -275,10 +262,95 @@ def test_login_redacts_a_browser_startup_failure() -> None:
     result = CliRunner().invoke(app, ["login"], obj=Dependencies(service=BrokenBrowserService()))
 
     assert result.exit_code == 2
-    assert result.stderr == (
+    assert result.stderr.endswith(
         "Error: Browser login could not start. Run 'hme doctor' and try again.\n"
     )
+    assert "private browser detail" not in result.output
 
 
 def test_table_cells_remove_terminal_control_characters() -> None:
     assert _table_cell("Label\twith\ncontrols\r\x1b") == "Label with controls  "
+
+
+def test_search_matches_email_label_and_note_and_handles_no_matches() -> None:
+    for query in ("VIOLET", "EXAMPLE", "SIGNUP", "absent"):
+        result = CliRunner().invoke(
+            app,
+            ["list", "--search", query, "--json", "--active"],
+            obj=Dependencies(service=FakeService()),
+        )
+        assert result.exit_code == 0
+        assert len(json.loads(result.stdout)) == (0 if query == "absent" else 1)
+
+
+def test_online_doctor_reports_live_access() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["doctor", "--online"],
+        obj=Dependencies(
+            service=FakeService(),
+            login_ready=lambda: True,
+            session_available=lambda: True,
+        ),
+    )
+    assert result.exit_code == 0
+    assert "iCloud Hide My Email: ready" in result.stdout
+
+
+def test_online_doctor_reports_rejected_session_with_auth_exit_code() -> None:
+    class ExpiredService(FakeService):
+        def check_session(self) -> None:
+            raise ICloudAuthenticationError("Saved session was rejected. Run 'hme login'.")
+
+    result = CliRunner().invoke(
+        app,
+        ["doctor", "--online"],
+        obj=Dependencies(
+            service=ExpiredService(),
+            login_ready=lambda: True,
+            session_available=lambda: True,
+        ),
+    )
+    assert result.exit_code == 4
+    assert "hme login" in result.stderr
+
+
+def test_online_doctor_distinguishes_network_and_service_failures() -> None:
+    for error, code in (
+        (ICloudNetworkError("Could not contact iCloud."), 3),
+        (ICloudProtocolError("Hide My Email service is unavailable."), 1),
+    ):
+
+        class FailedService(FakeService):
+            def check_session(self) -> None:
+                raise error
+
+        result = CliRunner().invoke(
+            app,
+            ["doctor", "--online"],
+            obj=Dependencies(
+                service=FailedService(),
+                login_ready=lambda: True,
+                session_available=lambda: True,
+            ),
+        )
+        assert result.exit_code == code
+        assert str(error) in result.stderr
+        assert "iCloud Hide My Email: ready" not in result.stdout
+
+
+def test_local_doctor_does_not_contact_icloud() -> None:
+    class OfflineService(FakeService):
+        def check_session(self) -> None:
+            raise AssertionError("Unexpected network call")
+
+    result = CliRunner().invoke(
+        app,
+        ["doctor"],
+        obj=Dependencies(
+            service=OfflineService(),
+            login_ready=lambda: True,
+            session_available=lambda: True,
+        ),
+    )
+    assert result.exit_code == 0
